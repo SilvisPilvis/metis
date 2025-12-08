@@ -1,0 +1,10 @@
+[package]
+name = "metis"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "*", features = ["full"] }
+openai-api-rs = "*"
+dotenvy = "*"
+serde_json = "*"
