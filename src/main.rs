@@ -191,15 +191,48 @@ async fn main() {
                                                                         .enriched_results
                                                                         .len()
                                                                 );
+
+                                                                let tool_response =
+                                                                    serde_json::to_string(
+                                                                        &enriched_results,
+                                                                    )
+                                                                    .unwrap();
+
+                                                                #[cfg(debug_assertions)]
+                                                                // Debug: print first 500 chars of tool response
+                                                                println!(
+                                                                    "\n[DEBUG] Tool response preview (first 500 chars):"
+                                                                );
+
+                                                                println!(
+                                                                    "{}",
+                                                                    &tool_response
+                                                                        .chars()
+                                                                        .take(500)
+                                                                        .collect::<String>()
+                                                                );
+
+                                                                #[cfg(debug_assertions)]
+                                                                println!(
+                                                                    "[DEBUG] Total response length: {} chars\n",
+                                                                    tool_response.len()
+                                                                );
+
+                                                                #[cfg(debug_assertions)]
+                                                                // Warn if content is very large
+                                                                if tool_response.len() > 15000 {
+                                                                    println!(
+                                                                        "[WARNING] Tool response is very large ({} chars), may cause issues",
+                                                                        tool_response.len()
+                                                                    );
+                                                                }
+
                                                                 // Add the tool response to messages
                                                                 messages.push(
                                                                     ChatCompletionMessage {
                                                                         role: MessageRole::tool,
                                                                         content: Content::Text(
-                                                                            serde_json::to_string(
-                                                                                &enriched_results,
-                                                                            )
-                                                                            .unwrap(),
+                                                                            tool_response,
                                                                         ),
                                                                         name: None,
                                                                         tool_calls: None,
@@ -233,7 +266,10 @@ async fn main() {
                             }
                         }
 
+                        #[cfg(debug_assertions)]
                         // Make another API call with the tool results to get the final response
+                        println!("[DEBUG] Making follow-up API call with tool results...");
+
                         let follow_up_req =
                             ChatCompletionRequest::new(model.to_string(), messages.clone())
                                 .tools(tools.clone())
@@ -241,10 +277,13 @@ async fn main() {
 
                         match client.chat_completion(follow_up_req).await {
                             Ok(follow_up_result) => {
+                                #[cfg(debug_assertions)]
+                                println!("[DEBUG] Got follow-up response from API");
+
                                 if let Some(follow_up_choice) = follow_up_result.choices.first() {
                                     if let Some(message) = follow_up_choice.message.content.as_ref()
                                     {
-                                        println!("Comp: {}", message);
+                                        println!("\n{}\n", message);
                                         messages.push(ChatCompletionMessage {
                                             role: MessageRole::assistant,
                                             content: Content::Text(message.to_string()),
@@ -255,14 +294,17 @@ async fn main() {
                                     }
                                 }
                             }
-                            Err(e) => println!("Error getting follow-up response: {}", e),
+                            Err(e) => {
+                                println!("[ERROR] Error getting follow-up response: {}", e);
+                                eprintln!("[ERROR] Full error details: {:?}", e);
+                            }
                         }
                     } else if let Some(message) = choice.message.content.as_ref() {
                         // If no tool calls, print the message
                         if message.is_empty() {
                             println!("No content");
                         } else {
-                            println!("Res: {}", message);
+                            println!("{}", message);
                         }
 
                         messages.push(ChatCompletionMessage {
@@ -286,17 +328,64 @@ async fn web_search(query: &str, top_n: usize) -> Result<EnrichedQuery, String> 
 
     let client = reqwest::Client::new();
 
+    let params = [("format", "json"), ("q", query)];
+
     // Get search results
-    let search_response = match client.get(format!("{}{}", search_api, query)).send().await {
-        Ok(response) => match response.json::<Query>().await {
-            Ok(content) => content,
-            Err(e) => return Err(format!("Failed to parse search response: {}", e)),
-        },
-        Err(e) => return Err(format!("Failed to send search request: {}", e)),
+    let search_response = match client.get(&search_api).query(&params).send().await {
+        Ok(response) => {
+            #[cfg(debug_assertions)]
+            println!("[DEBUG] Search URL: {}", response.url());
+            #[cfg(debug_assertions)]
+            println!(
+                "[DEBUG] Got response from search API, status: {}",
+                response.status()
+            );
+
+            let response_text = response
+                .text()
+                .await
+                .map_err(|e| format!("Failed to get response text: {}", e))?;
+            #[cfg(debug_assertions)]
+            println!(
+                "[DEBUG] Response text length: {} chars",
+                response_text.len()
+            );
+            #[cfg(debug_assertions)]
+            println!(
+                "[DEBUG] Response preview (first 500 chars): {}",
+                &response_text.chars().take(500).collect::<String>()
+            );
+
+            match serde_json::from_str::<Query>(&response_text) {
+                Ok(content) => {
+                    #[cfg(debug_assertions)]
+                    println!("[DEBUG] Successfully parsed search response");
+                    #[cfg(debug_assertions)]
+                    println!("[DEBUG] Query: {}", content.query);
+                    #[cfg(debug_assertions)]
+                    println!("[DEBUG] Number of results: {}", content.results.len());
+                    content
+                }
+                Err(e) => {
+                    println!("[ERROR] Failed to parse JSON: {}", e);
+                    return Err(format!("Failed to parse search response: {}", e));
+                }
+            }
+        }
+        Err(e) => {
+            println!("[ERROR] Failed to send search request: {}", e);
+            return Err(format!("Failed to send search request: {}", e));
+        }
     };
 
     // Take top N results
     let top_results: Vec<&QueryResult> = search_response.results.iter().take(top_n).collect();
+    #[cfg(debug_assertions)]
+    println!(
+        "[DEBUG] Taking top {} results from {} total",
+        top_n,
+        search_response.results.len()
+    );
 
     let mut enriched_results = Vec::new();
 
@@ -315,16 +404,33 @@ async fn web_search(query: &str, top_n: usize) -> Result<EnrichedQuery, String> 
             }
             Err(e) => {
                 println!("Failed to scrape {}: {}", result.url, e);
-                // Still include the result with empty scraped content
+                // Still include the result with the snippet as fallback
                 enriched_results.push(EnrichedSearchResult {
                     url: result.url.clone(),
                     title: result.title.clone(),
                     snippet: result.content.clone(),
-                    scraped_content: String::from("Failed to scrape content"),
+                    scraped_content: format!(
+                        "Could not scrape full content. Error: {}. Using snippet instead: {}",
+                        e, result.content
+                    ),
                 });
             }
         }
     }
+
+    #[cfg(debug_assertions)]
+    // Calculate total content size
+    let total_size: usize = enriched_results
+        .iter()
+        .map(|r| r.scraped_content.len())
+        .sum();
+
+    #[cfg(debug_assertions)]
+    println!(
+        "[DEBUG] Total scraped content size: {} chars across {} results",
+        total_size,
+        enriched_results.len()
+    );
 
     Ok(EnrichedQuery {
         query: query.to_string(),
@@ -365,9 +471,9 @@ async fn scrape_url(client: &reqwest::Client, url: &str) -> Result<String, Strin
     }
 
     // Limit content length to avoid overwhelming the context
-    if text_content.len() > 5000 {
-        text_content.truncate(5000);
-        text_content.push_str("... (truncated)");
+    if text_content.len() > 3000 {
+        text_content.truncate(3000);
+        text_content.push_str("\n\n... (content truncated for brevity)");
     }
 
     if text_content.trim().is_empty() {
