@@ -7,7 +7,6 @@ use openai_api_rs::v1::{
     },
     types,
 };
-use reqwest;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 
@@ -280,18 +279,17 @@ async fn main() {
                                 #[cfg(debug_assertions)]
                                 println!("[DEBUG] Got follow-up response from API");
 
-                                if let Some(follow_up_choice) = follow_up_result.choices.first() {
-                                    if let Some(message) = follow_up_choice.message.content.as_ref()
-                                    {
-                                        println!("\n{}\n", message);
-                                        messages.push(ChatCompletionMessage {
-                                            role: MessageRole::assistant,
-                                            content: Content::Text(message.to_string()),
-                                            name: None,
-                                            tool_calls: None,
-                                            tool_call_id: None,
-                                        });
-                                    }
+                                if let Some(follow_up_choice) = follow_up_result.choices.first()
+                                    && let Some(message) = follow_up_choice.message.content.as_ref()
+                                {
+                                    println!("\n{}\n", message);
+                                    messages.push(ChatCompletionMessage {
+                                        role: MessageRole::assistant,
+                                        content: Content::Text(message.to_string()),
+                                        name: None,
+                                        tool_calls: None,
+                                        tool_call_id: None,
+                                    });
                                 }
                             }
                             Err(e) => {
