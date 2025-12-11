@@ -8,3 +8,6 @@ tokio = { version = "*", features = ["full"] }
 openai-api-rs = "*"
 dotenvy = "*"
 serde_json = "*"
+serde = "*"
+reqwest = "*"
+scraper = "*"
